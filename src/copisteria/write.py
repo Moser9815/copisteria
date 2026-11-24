@@ -26,6 +26,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from fractions import Fraction
 
+from .front import iou
 from .read import Reading
 from .vocab import TYPE_QUARTERS, key_alter
 
@@ -625,6 +626,9 @@ def _attach(rd: Reading, built: list, plans: list, texts: list, place: list, mas
         evs.sort(key=lambda e: e.x)
     sym = L.syms
     spanners = [s for s in sym if s.staff >= 0 and _real(rd, s.i)]
+    # a pedal mark's line reads much like an octave line; only the pedal mark starts with "Ped." (weak pedal
+    # readings count too: on pages full of pedal marks they are right more often than the octave line beside them)
+    pedals = [s.box for s in sym if s.i in rd.tok and _cls(rd, s.i) == "pedal"]
 
     # beams: every beamed-note root under the box, in the box's voice; levels from the note types
     claimed: set = set()
@@ -725,6 +729,8 @@ def _attach(rd: Reading, built: list, plans: list, texts: list, place: list, mas
                 if s.box[2] - 0.5 * sp <= ls.cx <= s.box[2] + 3 * sp and s.box[1] - sp <= ls.cy <= s.box[3] + sp:
                     e.arpeggiate = True
         elif c in OCTAVE or c == "octave_8":
+            if any(iou(s.box, p) > 0 for p in pedals):
+                continue                             # a pedal line taken for an octave line: no notes move
             shift, typ, size = OCTAVE.get(c, (1, "down", 8) if s.cy < L.staves[s.staff].mid else (-1, "up", 8))
             inside = [e for e in evs if s.box[0] - sp <= sym[e.si].cx <= s.box[2] + sp]
             if inside:
