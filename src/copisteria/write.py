@@ -95,6 +95,9 @@ class Event:
     dist: dict | None = None                        # the model's onset / tuplet distributions (joint decoding)
 
 
+OFF_STAFF = 18         # staff steps from the middle line (seven ledger lines out) beyond which a note is not this staff's
+
+
 def _real(rd: Reading, si: int) -> bool:
     r = rd.tok.get(si)
     return r is not None and r["real"]["p"] >= REAL
@@ -363,6 +366,10 @@ def _events(rd: Reading, staff: int, bar: int, clef: str, key: int, texts) -> tu
                 if x < s.cx:
                     cur = cc
             pos = r["pos"]["v"]
+            if abs(pos) > OFF_STAFF:
+                continue    # further out than ledger lines are written: a note of the staff above or below, caught on
+                            # this one a second time (the very end of the scale is where one goes that could not be
+                            # placed at all). Not a note to write, three or four octaves off.
             step, octv = _pitch(cur, pos)
             alt = r["alter"]["v"]
             alt = key_alter(step, key) if alt == "key" else alt

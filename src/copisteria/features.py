@@ -19,6 +19,8 @@ GEO = ["dx_bar", "rel_bar", "y_pos", "w", "h", "bar_w", "x_sys", "y_sys", "first
 N_GEO = len(GEO)
 MAX_STAVES = 16
 POS_SATURATED = 22            # detector staff positions this far out are treated as no reading
+POS_ON_STAFF = 16             # steps from the middle line (six ledger lines out) within which a note is its staff's own
+POS_FROM_PAGE = 0.6           # how sure a position taken from the note's height on the page is (the head's own are surer)
 
 
 def _dist(dist: dict, vocab: list[str], fold: dict | None = None, size: int | None = None) -> list[float]:
@@ -117,6 +119,14 @@ def page_arrays(L: Layout, feats: np.ndarray | None = None) -> dict:
                     if abs(v) < POS_SATURATED:     # the head's end values are where it gives up, not a reading
                         a["pos_v"][t] = v
                         a["pos_p"][t] = float(s.attr_p.get("staff_position", 1.0))
+                    elif s.fam == "note" and abs(mid - s.cy) / (sp / 2) <= POS_ON_STAFF:
+                        # Where the head gives up, the page still says where the note sits: its height against its
+                        # staff (which agrees with the head's own reading wherever the head has one). Without it
+                        # the model is left to guess, and guesses the end of the scale: a note four octaves off.
+                        # (A note further off than a staff's ledger lines reach is the next staff's, caught here a
+                        # second time: it gets no reading, lands at the end of the scale, and is not written.)
+                        a["pos_v"][t] = round((mid - s.cy) / (sp / 2))
+                        a["pos_p"][t] = POS_FROM_PAGE
                 except ValueError:
                     pass
             ad = s.attr_dist or {}
