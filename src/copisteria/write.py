@@ -1302,7 +1302,7 @@ def write(rd: Reading, texts: list[dict] | None = None, title: str | None = None
             prev_events = [None] * len(pl.staves)
             for s_i, c in columns:
                 sy = L.systems[s_i]
-                m = {"staves": [], "time": None, "key": None}
+                m = {"staves": [], "time": None, "key": None, "system": s_i}
                 for k_i, pos in enumerate(pl.staves):
                     staff = place[s_i].get(pos)
                     if staff is None:                  # a staff this system hides
@@ -1422,6 +1422,8 @@ def write(rd: Reading, texts: list[dict] | None = None, title: str | None = None
             staves = m["staves"]
             first = next((s for s in staves if s), None)
             meas = _sub(part, "measure", number=number)
+            if m_i and m["system"] != measures[m_i - 1]["system"]:
+                _sub(meas, "print", **{"new-system": "yes"})    # where the page starts a new line: a reader can tell which bars share one
             if first is None:
                 if m_i == 0:
                     # a part that enters late (a piano under a choir's a cappella opening) still gives its staves in
