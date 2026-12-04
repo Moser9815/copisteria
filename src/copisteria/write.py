@@ -758,8 +758,13 @@ def _attach(rd: Reading, built: list, plans: list, texts: list, place: list, mas
         if t.get("role") not in ("dir", "tempo", "expression", "words"):
             continue
         word = str(t.get("text", "")).strip()
+        speed = PER_MINUTE.search(word)                 # "Allegro (note) = 125": the word, and the number as the tempo
+        if speed:
+            # less the note, which an OCR that cannot read one gives as a letter or a dot
+            word = re.sub(r"\W*\b\w?\W*$", "", word[:speed.start()])
+            word = word if any(ch.isalpha() for ch in word) else ""
         # bar and page numbers are not directions; a word is mostly letters
-        if not word or sum(ch.isalpha() for ch in word) < max(2, 0.6 * len(word.replace(" ", ""))):
+        if not speed and (not word or sum(ch.isalpha() for ch in word) < max(2, 0.6 * len(word.replace(" ", "")))):
             continue
         x0, y0, x1, y1 = t["xyxy"]
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
@@ -767,12 +772,15 @@ def _attach(rd: Reading, built: list, plans: list, texts: list, place: list, mas
         for k, evs in notes_on.items():
             st = L.staves[k]
             d = max(0.0, st.y0 - cy, cy - st.y1) / st.sp
-            if d <= 6 and evs and st.x0 - 2 * st.sp <= cx <= st.x1 + 2 * st.sp and (best is None or d < best[0]):
+            if d <= (TEMPO_ABOVE if speed else 6) and evs and st.x0 - 2 * st.sp <= cx <= st.x1 + 2 * st.sp and (best is None or d < best[0]):
                 best = (d, k)
         if best is not None:
             k = best[1]
             e = min(notes_on[k], key=lambda e: abs(sym[e.si].cx - x0))
             below = cy > L.staves[k].mid
+            if speed:
+                e.pre.append(("tempo", (word, int(speed.group("n")), speed.group("note"), bool(speed.group("dot"))), below))
+                continue
             end = _dashes_after(mask, t["xyxy"], L.staves[k].sp) if mask is not None else None
             if end is None:
                 e.pre.append(("words", str(t["text"]).strip(), below))
@@ -781,6 +789,24 @@ def _attach(rd: Reading, built: list, plans: list, texts: list, place: list, mas
             e.pre.append(("words_dashes", str(t["text"]).strip(), below))
             reached = [n for n in notes_on[k] if sym[n.si].cx <= end]
             (max(reached, key=lambda n: sym[n.si].cx) if reached else e).post.append(("dashes_stop", None, below))
+
+
+TEMPO_ABOVE = 14                   # staff spaces a metronome mark may sit from its staff: chord names and high notes come between
+# a metronome mark: its note, where the OCR gives one (a Unicode note), and its number
+MARK_NOTES = {"\U0001D15D": "whole", "\U0001D15E": "half", "\u2669": "quarter", "\U0001D15F": "quarter",
+              "\u266A": "eighth", "\U0001D160": "eighth", "\U0001D161": "16th"}
+PER_MINUTE = re.compile(rf"(?:(?P<note>[{''.join(MARK_NOTES)}])\s*(?P<dot>\.)?\s*)?=\s*(?P<n>\d{{2,3}})\b")
+
+
+def _beat(time: str, note: str | None, dot: bool) -> tuple[str, bool]:
+    """The note a metronome mark counts, as (type, dotted): the one its text gives, else (the detector does not read a
+    mark's note, and few OCRs do) the meter's beat: a dotted quarter in 6/8, 9/8 and 12/8, a half in x/2, else a quarter."""
+    if note:
+        return MARK_NOTES[note], dot
+    b, _, bt = time.partition("/")
+    if bt == "8" and b.isdigit() and int(b) >= 6 and int(b) % 3 == 0:
+        return "quarter", True
+    return ("half" if bt == "2" else "quarter"), False
 
 
 def _dashes_after(mask, box, sp: float) -> float | None:
@@ -1258,8 +1284,10 @@ def _part_names(rd: Reading, plans: list, texts: list, place: list) -> list[str 
     return names
 
 
-def write(rd: Reading, texts: list[dict] | None = None, title: str | None = None, image=None) -> str:
-    """``image``: the page (PIL image or grey array), for what is read off the ink here (dashes after words)."""
+def write(rd: Reading, texts: list[dict] | None = None, title: str | None = None, image=None, boxes: list | None = None) -> str:
+    """``image``: the page (PIL image or grey array), for what is read off the ink here (dashes after words).
+    ``boxes``: if given, filled with where each measure written is on the page: [x0, y0, x1, y1] round its staves'
+    bar boxes, in the page's pixels (None for a measure no staff prints)."""
     L = rd.layout
     plans = _plan_parts(rd)
     texts = texts or []
@@ -1429,6 +1457,9 @@ def write(rd: Reading, texts: list[dict] | None = None, title: str | None = None
             staves = m["staves"]
             first = next((s for s in staves if s), None)
             meas = _sub(part, "measure", number=number)
+            if boxes is not None and n == 0:
+                held = [L.syms[L.staves[st_["staff"]].bars[st_["bar"]]].box for st_ in staves if st_]
+                boxes.append([min(b[0] for b in held), min(b[1] for b in held), max(b[2] for b in held), max(b[3] for b in held)] if held else None)
             if m_i and m["system"] != measures[m_i - 1]["system"]:
                 _sub(meas, "print", **{"new-system": "yes"})    # where the page starts a new line: a reader can tell which bars share one
             if first is None:
@@ -1552,11 +1583,11 @@ def write(rd: Reading, texts: list[dict] | None = None, title: str | None = None
                             pos_q += dur
                             continue
                         for kind, payload, below in e.pre:
-                            _direction(meas, (e.x, kind, payload, below), staff_no if len(pl.staves) > 1 else None)
+                            _direction(meas, (e.x, kind, payload, below), staff_no if len(pl.staves) > 1 else None, time)
                         _note(meas, e, units(dur), voice_no, staff_no if len(pl.staves) > 1 else None,
                               whole_rest=not meter_shown)
                         for kind, payload, below in e.post:
-                            _direction(meas, (e.x, kind, payload, below), staff_no if len(pl.staves) > 1 else None)
+                            _direction(meas, (e.x, kind, payload, below), staff_no if len(pl.staves) > 1 else None, time)
                         if not e.chord:
                             pos_q += dur
                     if v_i == 0 and pos_q < bar_end and not keep_short:
@@ -1592,6 +1623,8 @@ def write(rd: Reading, texts: list[dict] | None = None, title: str | None = None
                 for _ in range(mr - 1):
                     number += 1
                     extra = _sub(part, "measure", number=number)
+                    if boxes is not None and n == 0:
+                        boxes.append(boxes[-1])     # a bar of a multi-bar rest: where the rest is
                     ne = _sub(extra, "note")
                     _sub(ne, "rest", measure="yes")
                     _sub(ne, "duration", units(bar_len))
@@ -1602,7 +1635,7 @@ def write(rd: Reading, texts: list[dict] | None = None, title: str | None = None
         '"http://www.musicxml.org/dtds/partwise.dtd">\n' + ET.tostring(root, encoding="unicode")
 
 
-def _direction(meas, d, staff_no):
+def _direction(meas, d, staff_no, time: str = "4/4"):
     x, kind, payload, below = d
     if kind == "clef":
         attrs = _sub(meas, "attributes")
@@ -1629,6 +1662,17 @@ def _direction(meas, d, staff_no):
         _sub(dt, kind)
     elif kind == "words":
         _sub(dt, "words", payload)
+    elif kind == "tempo":                       # the word if there is one, the mark, and the speed a player takes from it
+        word, per_minute, *note = payload
+        if word:
+            _sub(dt, "words", word)
+            dt = _sub(de, "direction-type")
+        unit, dotted = _beat(time, *note)
+        mm = _sub(dt, "metronome")
+        _sub(mm, "beat-unit", unit)
+        if dotted:
+            _sub(mm, "beat-unit-dot")
+        _sub(mm, "per-minute", per_minute)
     elif kind == "words_dashes":
         _sub(dt, "words", payload)
         _sub(_sub(de, "direction-type"), "dashes", type="start", number=1)
@@ -1636,6 +1680,9 @@ def _direction(meas, d, staff_no):
         _sub(dt, "dashes", type="stop", number=1)
     if staff_no:
         _sub(de, "staff", staff_no)
+    if kind == "tempo":                         # in quarter notes a minute, as MusicXML counts it
+        unit, dotted = _beat(time, *payload[2:])
+        _sub(de, "sound", tempo=f"{payload[1] * TYPE_QUARTERS[unit] * (1.5 if dotted else 1):g}")
 
 
 def _note(meas, e: Event, dur: int, voice: int, staff_no, whole_rest: bool = False):

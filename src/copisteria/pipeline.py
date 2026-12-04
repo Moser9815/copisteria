@@ -120,14 +120,15 @@ def run_page(png: Path, model, out: Path, device="cpu") -> dict:
     tp = png.with_name(f"{png.stem}.texts.json")
     texts = json.loads(tp.read_text()) if tp.exists() else None
     rd = read_revised(dets, w, h, model, device=device, image=im, cands=cands, feats=feats)
-    xml = write.write(rd, texts=texts, image=im)
+    boxes: list = []
+    xml = write.write(rd, texts=texts, image=im, boxes=boxes)
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{png.stem}.musicxml").write_text(xml)
     (out / f"{png.stem}.html").write_text(view.page_html(rd, png, xml, png.stem))
     ch = read.changes(rd)
     (out / f"{png.stem}.reading.json").write_text(json.dumps(
         {"tokens": {str(k): v for k, v in rd.tok.items()}, "changes": ch,
-         "staves": len(rd.layout.staves), "systems": len(rd.layout.systems)}, default=str))
+         "staves": len(rd.layout.staves), "systems": len(rd.layout.systems), "bars": boxes, "size": [w, h]}, default=str))
     return {"page": png.stem, "symbols": len(rd.tok), "changes": len(ch), "staves": len(rd.layout.staves),
             "systems": len(rd.layout.systems)}
 
